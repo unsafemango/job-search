@@ -240,8 +240,8 @@ export async function applyJobs(store: Store, profile: Profile, opts: ApplyOptio
       // A location box that picks from a list may not have your city: nearby places from your profile are tried after it.
       for (const plan of mapped.fields) {
         if (isLocationField(plan.field) && plan.values.length) {
-          // Your own place first, then the nearby places from your profile; never a place made up in another province.
-          const mine = [...profile.contact.fallbackLocations, ...plan.values.filter((v) => !/nova scotia|\bNS\b/i.test(v))];
+          // Only the places in your profile, in its order; a place Claude wrote is used only when the profile lists none.
+          const mine = profile.contact.fallbackLocations.length ? profile.contact.fallbackLocations : plan.values.filter((v) => !/nova scotia|\bNS\b/i.test(v));
           plan.values = [...new Set(mine)];
         }
       }

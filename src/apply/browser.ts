@@ -77,6 +77,17 @@ function namesOtherRegion(text: string, parts: string[]): boolean {
 }
 
 /**
+ * When the place asked for is a province or state with no city ("Ontario, Canada"), the text must be that
+ * province itself, not a city in it ("Ottawa, Ontario, Canada"). Any place with a city fits.
+ */
+function regionOnlyFits(text: string, first: string): boolean {
+  const code = REGION_CODES[first];
+  if (code === undefined) return true;
+  const lead = text.toLowerCase().split(",")[0]!.trim();
+  return lead === first || lead === code;
+}
+
+/**
  * The suggestion that best fits a place like "London, Ontario, Canada": it must
  * name the city, and the more of the region and country it names (in full or
  * as a code, "ON", "CAN"), the better. Pure, so it is tested offline.
@@ -91,6 +102,7 @@ export function bestSuggestion(value: string, texts: string[]): string | null {
   let best: { text: string; score: number } | null = null;
   for (const text of texts) {
     if (!text.toLowerCase().includes(city)) continue;
+    if (!regionOnlyFits(text, city)) continue;
     if (namesOtherRegion(text, parts)) continue;
     const w = words(text);
     let score = 0;
@@ -110,6 +122,7 @@ export function samePlace(shows: string, value: string): boolean {
   const parts = value.toLowerCase().split(",").map((p) => p.trim()).filter(Boolean);
   const s = shows.toLowerCase();
   if (!parts[0] || !s.includes(parts[0])) return false;
+  if (!regionOnlyFits(shows, parts[0])) return false;
   if (parts.length === 1) return true;
   if (namesOtherRegion(shows, parts)) return false;
   const w = new Set(s.split(/[^a-z0-9]+/).filter(Boolean));
@@ -135,7 +148,7 @@ export async function settle(page: Page): Promise<void> {
 
 /** A box for where you live, which boards fill from a list of places. */
 export function isLocationField(f: FormField): boolean {
-  return f.kind === "text" && /location|city|where (do )?you (live|reside)/i.test(`${f.label} ${f.hint}`) && !/work.*location|preferred|willing|relocat/i.test(f.label);
+  return (f.kind === "text" || f.kind === "combobox") && /location|city|where (do )?you (live|reside)/i.test(`${f.label} ${f.hint}`) && !/work.*location|preferred|willing|relocat/i.test(f.label);
 }
 
 /** Chooses `value` in an open list of options; the option clicked, or null. */
@@ -172,6 +185,11 @@ async function fillOne(page: Page, plan: FieldPlan, uploads: Uploads): Promise<s
       await box.selectOption({ label: value });
       return null;
     case "combobox": {
+      // A place box (Ashby's Location) keeps a place only when one is picked from its list, which arrives late.
+      if (isLocationField(field)) {
+        await box.click();
+        return fillPlace(page, box, values, true);
+      }
       await box.click();
       await box.fill(value.slice(0, 40));
       await page.waitForTimeout(700);
@@ -204,30 +222,42 @@ async function fillOne(page: Page, plan: FieldPlan, uploads: Uploads): Promise<s
     default: {
       await box.click();
       // A location box suggests places as you type: type the city like a person would, then take the match.
-      if (isLocationField(field)) {
-        // Each candidate place in turn (your city, then nearby places from your profile) until the page's own list has it.
-        for (const place of values) {
-          await box.fill("");
-          await box.pressSequentially(place.split(",")[0]!.trim(), { delay: 50 });
-          // The list of places arrives when it arrives; picking from it is what makes the box keep the value.
-          await page.locator(SUGGESTIONS).first().waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(300);
-          // No list of places at all means this is an ordinary text box ("city and province you will work in").
-          if ((await page.locator(SUGGESTIONS).count()) === 0) {
-            await box.fill(values[0]!);
-            return null;
-          }
-          const picked = await pickOption(page, place).catch(() => null);
-          if (picked) return picked;
-        }
-        // No list offered a place that matches: leave the box empty rather than a wrong city.
-        await box.fill("");
-        return null;
-      }
+      if (isLocationField(field)) return fillPlace(page, box, values, false);
       await box.fill(value);
       return null;
     }
   }
+}
+
+/**
+ * Types each candidate place (your city, then nearby places from your profile) until the page's own list
+ * has it, and picks it; the suggestion picked, or null. A text box with no list at all is an ordinary box
+ * ("city and province you will work in") and gets the place typed in. A dropdown (`listOnly`) never does:
+ * typed text it was not given from its list is not kept, however it looks.
+ */
+async function fillPlace(page: Page, box: Locator, values: string[], listOnly: boolean): Promise<string | null> {
+  for (const place of values) {
+    await box.fill("");
+    await box.pressSequentially(place.split(",")[0]!.trim(), { delay: 50 });
+    // The list of places arrives when it arrives; picking from it is what makes the box keep the value.
+    await page.locator(SUGGESTIONS).first().waitFor({ state: "visible", timeout: listOnly ? 8_000 : 5_000 }).catch(() => {});
+    await page.waitForTimeout(300);
+    if (!listOnly && (await page.locator(SUGGESTIONS).count()) === 0) {
+      await box.fill(values[0]!);
+      return null;
+    }
+    const picked = await pickOption(page, place).catch(() => null);
+    if (picked) return picked;
+  }
+  // No list offered a place that matches: leave the box empty rather than a wrong city.
+  await box.fill("");
+  if (listOnly) await page.keyboard.press("Escape").catch(() => {});
+  return null;
+}
+
+/** A dropdown place box that was filled but had nothing picked from its list: what it shows is only typed text. */
+function typedOnly(plan: FieldPlan, picked: Map<string, string | null>): boolean {
+  return plan.field.kind === "combobox" && isLocationField(plan.field) && picked.has(plan.field.id) && picked.get(plan.field.id) === null;
 }
 
 export type FieldResult = { label: string; kind: string; required: boolean; wanted: string; shows: string; ok: boolean };
@@ -297,7 +327,7 @@ export async function fillForm(page: Page, plans: FieldPlan[], uploads: Uploads)
   // Pages sometimes clear or re-draw a field after it is filled. Anything that did not stick is filled
   // again, up to three rounds, with a pause for the page to settle each time.
   for (let round = 0; round < 3; round++) {
-    const bad = plans.filter((plan) => !sameValue(plan, shown[plan.field.id] ?? "", picked.get(plan.field.id) ?? null));
+    const bad = plans.filter((plan) => typedOnly(plan, picked) || !sameValue(plan, shown[plan.field.id] ?? "", picked.get(plan.field.id) ?? null));
     if (!bad.length) break;
     for (const plan of bad) {
       try {
@@ -318,7 +348,7 @@ export async function fillForm(page: Page, plans: FieldPlan[], uploads: Uploads)
       required: plan.field.required,
       wanted: plan.values.join(" || "),
       shows: errors.has(plan.field.id) && !shows ? `(could not fill: ${errors.get(plan.field.id)})` : shows,
-      ok: sameValue(plan, shows, picked.get(plan.field.id) ?? null),
+      ok: !typedOnly(plan, picked) && sameValue(plan, shows, picked.get(plan.field.id) ?? null),
     };
   });
 }

@@ -64,8 +64,9 @@ export const ProfileSchema = z.object({
       website: z.string().default(""),
       github: z.string().default(""),
       /**
-       * Places to try, in order, when a form's list of locations does not have your city
-       * (for example a larger city nearby). Only used for location boxes that pick from a list.
+       * The only places a location box may get, tried in order until the form's list has one (for example
+       * your city, then a larger city nearby, then just your province). A place with no city ("Ontario, Canada")
+       * matches only the province itself, never another city in it.
        */
       fallbackLocations: z.array(z.string()).default([]),
     })

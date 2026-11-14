@@ -151,6 +151,18 @@ describe("reading values back", () => {
     expect(bestSuggestion("Kitchener, Ontario, Canada", ["Kitchener, ON, CAN", "Kitchener, MS, USA"])).toBe("Kitchener, ON, CAN");
   });
 
+  it("takes a province with no city only as the province itself, never another city in it", () => {
+    expect(bestSuggestion("Ontario, Canada", ["Ottawa, Ontario, Canada", "Ontario, CA, USA"])).toBeNull();
+    expect(bestSuggestion("Ontario, Canada", ["Ottawa, Ontario, Canada", "Ontario, Canada"])).toBe("Ontario, Canada");
+    const where = field("f0", "Location", { kind: "combobox" });
+    const plan = { field: where, values: ["Vaughan, Ontario, Canada", "Concord, Ontario, Canada", "Toronto, Ontario, Canada", "Ontario, Canada"] };
+    expect(isLocationField(where)).toBe(true);
+    expect(sameValue(plan, "Ontario, Canada")).toBe(true);
+    expect(sameValue(plan, "Toronto, ON, Canada")).toBe(true);
+    expect(sameValue(plan, "Ottawa, Ontario, Canada")).toBe(false);
+    expect(sameValue(plan, "Mississauga, Ontario, Canada")).toBe(false);
+  });
+
   it("knows a location box, and accepts a nearby place from the list of candidates", () => {
     const where = field("f0", "Current location", { kind: "text", hint: "location-input" });
     expect(isLocationField(where)).toBe(true);
@@ -414,6 +426,44 @@ describe("a form built the way Ashby builds them", () => {
     expect(results.map((r) => [r.ok, r.shows])).toEqual([[true, "Test"], [true, "Yes"], [true, "JavaScript || Go"]]);
     await page.close();
   }, 60_000);
+
+  // Ashby's Location box: a combobox whose places arrive a while after typing, and which keeps a place only
+  // when one is clicked. Typed text stays in the box either way, so reading the box back proves nothing.
+  const placeBox = (places: string[]) => `<!doctype html><html><body><form>
+<label for="loc">Location*</label><input id="loc" role="combobox" aria-autocomplete="list" required>
+<div id="list"></div>
+<script>
+const loc = document.getElementById("loc"), list = document.getElementById("list");
+loc.addEventListener("input", () => {
+  list.innerHTML = "";
+  setTimeout(() => {
+    for (const p of ${JSON.stringify(places)}) {
+      if (!p.toLowerCase().startsWith(loc.value.toLowerCase())) continue;
+      const o = document.createElement("div"); o.setAttribute("role", "option"); o.textContent = p;
+      o.onclick = () => { loc.value = p; loc.dataset.kept = p; list.innerHTML = ""; };
+      list.appendChild(o);
+    }
+  }, 1500);
+});
+</script><button type="submit">Submit application</button></form></body></html>`;
+
+  it("picks a place from a late list in a location dropdown, and never counts typed text as a place", async () => {
+    const run = async (places: string[]) => {
+      const file = path.join(dir, `place-${places.length}.html`);
+      writeFileSync(file, placeBox(places));
+      const { page, dump } = await openForm(session, `file://${file}`);
+      const loc = dump.fields.find((f) => f.label === "Location")!;
+      expect(loc.kind).toBe("combobox");
+      expect(isLocationField(loc)).toBe(true);
+      const [r] = await fillForm(page, [{ field: loc, values: ["Concord, Ontario, Canada"] }], { resume: { path: resume, name: "R.pdf" } });
+      const kept = await page.locator("#loc").getAttribute("data-kept");
+      await page.close();
+      return { ok: r!.ok, kept };
+    };
+    expect(await run(["Concord, ON, Canada", "Concord, CA, USA"])).toEqual({ ok: true, kept: "Concord, ON, Canada" });
+    // No matching place in the list: the box is not filled, and the form is not counted as filled.
+    expect(await run(["Kitchener, ON, Canada"])).toEqual({ ok: false, kept: null });
+  }, 120_000);
 });
 
 const SIMPLE = `<!doctype html><html><body>
