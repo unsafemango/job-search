@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { chromium, type BrowserContext, type Locator, type Page } from "playwright-core";
 import { dumpForm, readValues, type FormDump, type FormField } from "./form.js";
-import { matchOption, type FieldPlan } from "./map.js";
+import { matchOption, toIsoDate, type FieldPlan } from "./map.js";
 
 export type Session = { context: BrowserContext; close: () => Promise<void> };
 
@@ -184,6 +184,8 @@ async function fillOne(page: Page, plan: FieldPlan, uploads: Uploads): Promise<s
     case "select":
       await box.selectOption({ label: value });
       return null;
+    case "date":
+      return fillDate(page, box, value);
     case "combobox": {
       // A place box (Ashby's Location) keeps a place only when one is picked from its list, which arrives late.
       if (isLocationField(field)) {
@@ -255,6 +257,62 @@ async function fillPlace(page: Page, box: Locator, values: string[], listOnly: b
   return null;
 }
 
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const ordinal = (d: number) => `${d}${d % 10 === 1 && d !== 11 ? "st" : d % 10 === 2 && d !== 12 ? "nd" : d % 10 === 3 && d !== 13 ? "rd" : "th"}`;
+const CALENDAR = ".react-datepicker";
+const CALENDAR_TITLE = ".react-datepicker__current-month, .ashby-application-form-input-date-popup-title, .react-datepicker [class*=current-month]";
+
+/**
+ * Enters a date (YYYY-MM-DD). A browser date box takes it as is. A calendar box (react-datepicker, which Ashby
+ * uses) keeps only a day clicked in its calendar, so the calendar is opened, moved to the right month and the day
+ * clicked; the day picked is returned. Any other text box gets the date written the way its placeholder shows.
+ */
+async function fillDate(page: Page, box: Locator, value: string): Promise<string | null> {
+  const [y, m, d] = value.split("-").map(Number) as [number, number, number];
+  if ((await box.getAttribute("type")) === "date") {
+    await box.fill(value);
+    return null;
+  }
+  await box.click();
+  const calendar = page.locator(CALENDAR).first();
+  if (await calendar.waitFor({ state: "visible", timeout: 3_000 }).then(() => true, () => false)) {
+    const target = y * 12 + (m - 1);
+    for (let step = 0; step < 36; step++) {
+      const title = (await page.locator(CALENDAR_TITLE).first().innerText().catch(() => "")).trim();
+      const shown = title.match(/([A-Za-z]+)\s+(\d{4})/);
+      const month = shown ? MONTH_NAMES.findIndex((n) => n.toLowerCase().startsWith(shown[1]!.toLowerCase().slice(0, 3))) : -1;
+      if (month < 0) break;
+      const at = Number(shown![2]) * 12 + month;
+      if (at === target) break;
+      const dir = at < target ? "next" : "previous";
+      await calendar
+        .locator(`[data-direction="${dir}"], .react-datepicker__navigation--${dir}, button[aria-label="${dir === "next" ? "Next" : "Previous"} Month"]`)
+        .first()
+        .click({ timeout: 3_000 });
+      await page.waitForTimeout(150);
+    }
+    const label = `${MONTH_NAMES[m - 1]} ${ordinal(d)}, ${y}`;
+    const day = calendar.locator(`.react-datepicker__day[aria-label$="${label}"]:not(.react-datepicker__day--outside-month)`).first();
+    if ((await day.count()) && !(await day.getAttribute("aria-disabled").then((a) => a === "true"))) {
+      await day.click({ timeout: 3_000 });
+      await page.waitForTimeout(300);
+      return label;
+    }
+    // The day is not offered (past, or blocked): leave the box empty rather than another day.
+    await page.keyboard.press("Escape").catch(() => {});
+    return null;
+  }
+  const hint = ((await box.getAttribute("placeholder")) ?? "").toLowerCase();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  await box.fill(/^yyyy/.test(hint) ? value : /^dd/.test(hint) ? `${pad(d)}/${pad(m)}/${y}` : `${pad(m)}/${pad(d)}/${y}`);
+  return null;
+}
+
+/** Whether what a date box shows is the date wanted (YYYY-MM-DD), in whatever way it writes dates. */
+export function sameDate(shows: string, wanted: string): boolean {
+  return !!shows && (toIsoDate(shows) === wanted || toIsoDate(shows, true) === wanted);
+}
+
 /** A dropdown place box that was filled but had nothing picked from its list: what it shows is only typed text. */
 function typedOnly(plan: FieldPlan, picked: Map<string, string | null>): boolean {
   return plan.field.kind === "combobox" && isLocationField(plan.field) && picked.has(plan.field.id) && picked.get(plan.field.id) === null;
@@ -277,6 +335,7 @@ export function sameValue(plan: FieldPlan, shows: string, picked: string | null 
   if (field.kind === "checkbox") return (values[0] === "checked") === (shows !== "");
   if (field.kind === "tel" || /phone/i.test(field.label)) return digits(shows).endsWith(digits(values[0]!).slice(-10));
   if (field.kind === "checkboxes") return values.every((v) => norm(shows).includes(norm(v)));
+  if (field.kind === "date") return sameDate(shows, values[0]!);
   if (field.kind === "combobox" || isLocationField(field)) {
     if (!shows) return false;
     // A place from your list of candidates, as the page shows it: the right city in the right region or country.

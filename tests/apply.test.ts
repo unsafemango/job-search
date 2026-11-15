@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { bestSuggestion, fillForm, isLocationField, openForm, openSession, sameValue, submitForm, type Session } from "../src/apply/browser.js";
-import { checkPlan, countryFor, matchOption, type Plan } from "../src/apply/map.js";
+import { checkPlan, countryFor, matchOption, startDate, toIsoDate, type Plan } from "../src/apply/map.js";
 import type { FormField } from "../src/apply/form.js";
 import { applyJobs, pickJobs } from "../src/apply/run.js";
 import { Store } from "../src/db.js";
@@ -12,6 +12,7 @@ import { applyUrlFor, type Job } from "../src/jobs/job.js";
 import { parseProfile } from "../src/profile/schema.js";
 
 const NOW = new Date("2026-11-09T12:00:00Z");
+const MONTHS_FOR_TEST = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const dir = mkdtempSync(path.join(tmpdir(), "apply-test-"));
 const resume = path.join(dir, "Test_Resume.pdf");
 writeFileSync(resume, "%PDF-1.4\n%%EOF\n");
@@ -129,6 +130,34 @@ describe("checkPlan", () => {
     expect(countryFor("Do you require U.S. sponsorship?", job, profile)).toBe("United States");
     expect(countryFor("Do you require sponsorship?", job, profile)).toBe("Canada");
     expect(countryFor("Do you require sponsorship?", { ...job, locations: ["New York, United States"] }, profile)).toBe("United States");
+  });
+
+  it("keeps a date field to a real date, and works out a start date from the notice period", () => {
+    expect(toIsoDate("2026-12-01")).toBe("2026-12-01");
+    expect(toIsoDate("12/01/2026")).toBe("2026-12-01");
+    expect(toIsoDate("01/12/2026", true)).toBe("2026-12-01");
+    expect(toIsoDate("December 1st, 2026")).toBe("2026-12-01");
+    expect(toIsoDate("Tuesday, Dec 1, 2026")).toBe("2026-12-01");
+    expect(toIsoDate("2 weeks after offer")).toBeNull();
+    expect(toIsoDate("02/30/2026")).toBeNull();
+
+    const notice = parseProfile({ ...profile, answers: { ...profile.answers, noticePeriod: "2 weeks" } });
+    const now = new Date(2026, 10, 15, 12);
+    expect(startDate(notice, now)).toBe("2026-11-29");
+    expect(startDate(parseProfile({ ...profile, answers: { ...profile.answers, noticePeriod: "Immediately" } }), now)).toBe("2026-11-15");
+    expect(startDate(profile, now)).toBeNull();
+
+    const fields = [
+      field("f0", "Start date?", { kind: "date", context: "Start date? What is your earliest available start date?", required: true }),
+      field("f1", "Date of graduation", { kind: "date" }),
+    ];
+    const r = checkPlan(plan([{ id: "f0", values: ["2 weeks after offer (2 weeks' notice)"] }, { id: "f1", values: ["April 2023"] }]), fields, job, notice, undefined, undefined, now);
+    expect(r.fields.map((f) => f.values)).toEqual([["2026-11-29"], []]);
+    expect(r.problems).toEqual(['"Date of graduation": "April 2023" is not a date']);
+    // With no notice period in the profile, a start date in words is not a date: the form is left for you.
+    const none = checkPlan(plan([{ id: "f0", values: ["2 weeks after offer"] }]), [fields[0]!], job, profile, undefined, undefined, now);
+    expect(none.fields[0]!.values).toEqual([]);
+    expect(none.problems).toContain('"Start date?" is required and has no answer');
   });
 
   it("matches options ignoring case and spacing", () => {
@@ -464,6 +493,54 @@ loc.addEventListener("input", () => {
     // No matching place in the list: the box is not filled, and the form is not counted as filled.
     expect(await run(["Kitchener, ON, Canada"])).toEqual({ ok: false, kept: null });
   }, 120_000);
+
+  // Ashby's date box: react-datepicker. Typed text is thrown away when the box loses focus; only a day clicked
+  // in the calendar is kept, and the box then shows it as MM/DD/YYYY.
+  const DATE_BOX = `<!doctype html><html><body><form>
+<div data-field-path="start"><label class="ashby-application-form-question-title">Start date?</label>
+<p>What is your earliest available start date?</p>
+<div class="react-datepicker-wrapper"><div class="react-datepicker__input-container"><input type="text" placeholder="Pick date..." required></div></div></div>
+<div id="pop"></div>
+<script>
+const box = document.querySelector("input"), pop = document.getElementById("pop");
+const M = ${JSON.stringify(MONTHS_FOR_TEST)};
+const ord = (d) => d + (d % 10 === 1 && d !== 11 ? "st" : d % 10 === 2 && d !== 12 ? "nd" : d % 10 === 3 && d !== 13 ? "rd" : "th");
+let shown = new Date(2026, 10, 1), kept = "";
+function draw() {
+  pop.innerHTML = '<div class="react-datepicker"><h4 class="ashby-application-form-input-date-popup-title"><span>' + M[shown.getMonth()] + " " + shown.getFullYear() +
+    '</span></h4><button type="button" data-direction="previous">&lt;</button><button type="button" data-direction="next">&gt;</button><div id="days"></div></div>';
+  const days = pop.querySelector("#days");
+  const n = new Date(shown.getFullYear(), shown.getMonth() + 1, 0).getDate();
+  for (let d = 1; d <= n; d++) {
+    const t = new Date(shown.getFullYear(), shown.getMonth(), d);
+    const el = document.createElement("div");
+    el.className = "react-datepicker__day";
+    el.setAttribute("aria-label", "Choose " + t.toLocaleDateString("en-US", { weekday: "long" }) + ", " + M[t.getMonth()] + " " + ord(d) + ", " + t.getFullYear());
+    el.textContent = d;
+    el.onmousedown = (e) => e.preventDefault();
+    el.onclick = () => { kept = String(t.getMonth() + 1).padStart(2, "0") + "/" + String(d).padStart(2, "0") + "/" + t.getFullYear(); box.value = kept; pop.innerHTML = ""; };
+    days.appendChild(el);
+  }
+  for (const b of pop.querySelectorAll("button")) {
+    b.onmousedown = (e) => e.preventDefault();
+    b.onclick = () => { shown = new Date(shown.getFullYear(), shown.getMonth() + (b.dataset.direction === "next" ? 1 : -1), 1); draw(); };
+  }
+}
+box.addEventListener("click", draw);
+box.addEventListener("blur", () => { box.value = kept; });
+</script><button type="submit">Submit application</button></form></body></html>`;
+
+  it("picks a day in a calendar date box, and reads the start date question from around it", async () => {
+    const file = path.join(dir, "date.html");
+    writeFileSync(file, DATE_BOX);
+    const { page, dump } = await openForm(session, `file://${file}`);
+    const start = dump.fields.find((f) => f.kind === "date")!;
+    expect(start.label).toMatch(/^Start date\?/);
+    expect(start.required).toBe(true);
+    const [r] = await fillForm(page, [{ field: start, values: ["2027-01-04"] }], { resume: { path: resume, name: "R.pdf" } });
+    expect([r!.ok, r!.shows]).toEqual([true, "01/04/2027"]);
+    await page.close();
+  }, 60_000);
 });
 
 const SIMPLE = `<!doctype html><html><body>

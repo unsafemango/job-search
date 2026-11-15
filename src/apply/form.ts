@@ -84,7 +84,7 @@ export function dumpForm(): FormDump {
     return el.getAttribute("aria-label") || el.getAttribute("placeholder") || "";
   }
 
-  const PLACEHOLDER = /^(start typing\.*|select\.*|search\.*|attach|choose|upload file|type here\.*)$/i;
+  const PLACEHOLDER = /^(start typing\.*|select\.*|search\.*|attach|choose|upload file|type here\.*|(pick|select|choose) (a )?date\.*)$/i;
   /**
    * The text of the smallest container around `el` that says something beyond
    * `known` (its own label, or a group's option labels): the question.
@@ -203,6 +203,8 @@ export function dumpForm(): FormDump {
     else if (isFile) kind = "file";
     else if (isCombo) kind = "combobox";
     else if (["email", "tel", "url", "number", "date"].includes(type)) kind = type as FieldKind;
+    // A text box that opens a calendar (Ashby's react-datepicker, "Pick date...") is a date too: it keeps only a picked day.
+    else if (el.closest(".react-datepicker-wrapper, .react-datepicker__input-container") || /^((pick|select|choose) (a )?date\.*|(mm|dd)\/(dd|mm)\/yyyy|yyyy-mm-dd)$/i.test(input.placeholder ?? "")) kind = "date";
     else kind = "text";
 
     const value =
