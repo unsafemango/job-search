@@ -197,6 +197,10 @@ describe("reading values back", () => {
     expect(isLocationField(where)).toBe(true);
     expect(isLocationField(field("f1", "Preferred work location", { kind: "text" }))).toBe(false);
     expect(isLocationField(field("f2", "Full name", { kind: "text" }))).toBe(false);
+    // "ethnicity" holds "city": a race question is never a place box.
+    expect(isLocationField(field("f3", "How do you identify? (race/ethnicity)", { kind: "combobox" }))).toBe(false);
+    expect(isLocationField(field("f4", "Ethnicity", { kind: "text" }))).toBe(false);
+    expect(isLocationField(field("f5", "City", { kind: "text" }))).toBe(true);
     const plan = { field: where, values: ["Guelph, Ontario, Canada", "Kitchener, Ontario, Canada"] };
     expect(sameValue(plan, "Kitchener, ON, CAN")).toBe(true);
     expect(sameValue(plan, "Guelph, CA, USA")).toBe(false);

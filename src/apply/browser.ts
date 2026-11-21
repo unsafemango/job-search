@@ -148,7 +148,8 @@ export async function settle(page: Page): Promise<void> {
 
 /** A box for where you live, which boards fill from a list of places. */
 export function isLocationField(f: FormField): boolean {
-  return (f.kind === "text" || f.kind === "combobox") && /location|city|where (do )?you (live|reside)/i.test(`${f.label} ${f.hint}`) && !/work.*location|preferred|willing|relocat/i.test(f.label);
+  // Whole words only: "ethnicity" holds "city", and a race question must never get a place.
+  return (f.kind === "text" || f.kind === "combobox") && /\b(location|city)\b|where (do )?you (live|reside)/i.test(`${f.label} ${f.hint}`) && !/work.*location|preferred|willing|relocat|ethnic|race\b|gender|identify/i.test(f.label);
 }
 
 /** Chooses `value` in an open list of options; the option clicked, or null. */
