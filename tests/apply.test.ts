@@ -132,6 +132,38 @@ describe("checkPlan", () => {
     expect(countryFor("Do you require sponsorship?", { ...job, locations: ["New York, United States"] }, profile)).toBe("United States");
   });
 
+  it("reads North America and the Americas as regions, and a job that includes Canada as Canada", () => {
+    const at = (...locations: string[]) => ({ ...job, locations });
+    const q = "Will you now or in the future require employment visa sponsorship?";
+    expect(countryFor(q, at("Remote (North America)"), profile)).toBe("Canada");
+    expect(countryFor(q, at("Remote, the Americas"), profile)).toBe("Canada");
+    expect(countryFor(q, at("Remote, US and select Canadian provinces"), profile)).toBe("Canada");
+    expect(countryFor(q, at("Remote - USA"), profile)).toBe("United States");
+    expect(countryFor("Will you need sponsorship to join us?", at("Toronto, ON"), profile)).toBe("Canada");
+    expect(countryFor("Are you authorized to work in the US?", at("Remote (US or Canada)"), profile)).toBe("United States");
+  });
+
+  it("keeps right answers that the old check cleared (Cardata, Reacher, Zed, Bloomerang, Hightouch)", () => {
+    const yesNo = { kind: "radio" as const, options: ["Yes", "No"], required: true };
+    // Cardata: an eligibility question with a note about sponsorship.
+    const cardata = field("f0", "Are you legally eligible to work in Canada? (Note: sponsorship by Cardata not available)", yesNo);
+    // Reacher: the US question, with an answer option that mentions sponsorship.
+    const reacher = field("f1", "Are you authorized to work in the US?", { ...yesNo, options: ["Yes", "No, I require visa sponsorship"], context: "Are you authorized to work in the US? Yes No, I require visa sponsorship" });
+    // Zed, Bloomerang: no country named, on a job that covers Canada.
+    const noCountry = field("f2", "Will you now or will you in the future require employment visa sponsorship?", yesNo);
+    // Hightouch: "the country where this role is located", on a North America job.
+    const located = field("f3", "Are you currently authorized to work in the country where this role is located, for any employer?", yesNo);
+    const answers = plan([{ id: "f0", values: ["Yes"] }, { id: "f1", values: ["No, I require visa sponsorship"] }, { id: "f2", values: ["No"] }, { id: "f3", values: ["Yes"] }]);
+    for (const locations of [["Remote, the Americas"], ["Remote (North America)"], ["Remote, US and select Canadian provinces"]]) {
+      const r = checkPlan(answers, [cardata, reacher, noCountry, located], { ...job, locations }, profile);
+      expect(r.problems).toEqual([]);
+      expect(r.fields.map((f) => f.values.length)).toEqual([1, 1, 1, 1]);
+    }
+    // A US-only job still gets the US answers: sponsorship needed, not authorized.
+    const us = checkPlan(answers, [noCountry, located], { ...job, locations: ["Remote - USA"] }, profile);
+    expect(us.problems).toEqual([expect.stringContaining("sponsorship in United States is needed"), expect.stringContaining("is required"), expect.stringContaining("not authorized to work in United States"), expect.stringContaining("is required")]);
+  });
+
   it("keeps a date field to a real date, and works out a start date from the notice period", () => {
     expect(toIsoDate("2026-12-01")).toBe("2026-12-01");
     expect(toIsoDate("12/01/2026")).toBe("2026-12-01");

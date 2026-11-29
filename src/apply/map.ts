@@ -132,12 +132,36 @@ const NO = /^(no|n|false)\b/i;
 
 /** Which country a question is about: one it names, else the job's. */
 export function countryFor(text: string, job: Job, profile: Profile): string {
-  const known = [...new Set([...Object.keys(profile.answers.needsSponsorship), ...profile.answers.authorizedCountries, "United States", "Canada"])];
-  const aliases: Record<string, RegExp> = { "United States": /united states|\bU\.?S\.?A?\b|america/i, Canada: /canad/i };
-  for (const c of known) if ((aliases[c] ?? new RegExp(c, "i")).test(text)) return c;
-  const where = `${job.locations.join(" ")} ${job.title}`;
-  for (const c of known) if ((aliases[c] ?? new RegExp(c, "i")).test(where)) return c;
-  return profile.contact.country || "Canada";
+  const home = profile.contact.country || "Canada";
+  const known = [...new Set([home, ...profile.answers.authorizedCountries, ...Object.keys(profile.answers.needsSponsorship), "United States", "Canada"])];
+  // "US" only in capitals: "join us" is not the United States.
+  const aliases: Record<string, (s: string) => boolean> = {
+    "United States": (s) => /united states|\bamerica\b/i.test(s) || /\bU\.?S\.?A?\b/.test(s),
+    Canada: (s) => /canad/i.test(s),
+  };
+  // "North America", "the Americas" and "Latin America" are regions, not the United States.
+  const named = (t: string) => {
+    const s = t.replace(/\b(north|south|latin|central)\s+america\b|\bthe\s+americas\b|\bamericas\b/gi, " ");
+    return known.filter((c) => (aliases[c] ?? ((x: string) => new RegExp(c, "i").test(x)))(s));
+  };
+  // A question that names one country is about that country.
+  const asked = named(text);
+  if (asked.length === 1) return asked[0]!;
+  if (asked.length > 1) return asked.includes(home) ? home : asked[0]!;
+  // Otherwise it is about where the candidate would work: home, unless the job is only somewhere else.
+  const where = named(`${job.locations.join(" ")} ${job.title}`);
+  if (!where.length || where.includes(home)) return home;
+  return where[0]!;
+}
+
+/**
+ * The question a field asks, for telling sponsorship from authorization: its own label without notes in
+ * brackets ("Are you eligible to work in Canada? (Note: sponsorship not available)"), never the answer options
+ * around it ("No, I require visa sponsorship"). A label too short to be a question falls back to its context.
+ */
+function askedOf(field: FormField): string {
+  const label = field.label.trim().length >= 12 ? field.label : `${field.label} ${field.context}`;
+  return label.replace(/\([^)]*\)|\[[^\]]*\]/g, " ");
 }
 
 /** Matches a value to one of a field's options, ignoring case and spacing; null when none fits. */
@@ -233,22 +257,23 @@ export function checkPlan(plan: Plan, fields: FormField[], job: Job, profile: Pr
     }
 
     const yesNo = values.length === 1 && (YES.test(values[0]!) || NO.test(values[0]!));
-    if (yesNo && AUTHORIZED_WITHOUT_SPONSORSHIP.test(question)) {
-      const country = countryFor(question, job, profile);
+    const asked = askedOf(field);
+    if (yesNo && AUTHORIZED_WITHOUT_SPONSORSHIP.test(asked)) {
+      const country = countryFor(asked, job, profile);
       const ok = profile.answers.authorizedCountries.some((c) => c.toLowerCase() === country.toLowerCase()) && !(profile.answers.needsSponsorship[country] ?? true);
       if (YES.test(values[0]!) !== ok) {
         problems.push(`"${field.label}": the profile says you ${ok ? "are" : "are not"} authorized to work in ${country} without sponsorship, but the answer was "${values[0]}"`);
         values = [];
       }
-    } else if (yesNo && SPONSOR.test(question)) {
-      const country = countryFor(question, job, profile);
+    } else if (yesNo && SPONSOR.test(asked)) {
+      const country = countryFor(asked, job, profile);
       const needs = profile.answers.needsSponsorship[country] ?? true;
       if (YES.test(values[0]!) !== needs) {
         problems.push(`"${field.label}": the profile says sponsorship in ${country} is ${needs ? "needed" : "not needed"}, but the answer was "${values[0]}"`);
         values = [];
       }
-    } else if (yesNo && AUTHORIZED.test(question)) {
-      const country = countryFor(question, job, profile);
+    } else if (yesNo && AUTHORIZED.test(asked)) {
+      const country = countryFor(asked, job, profile);
       const ok = profile.answers.authorizedCountries.some((c) => c.toLowerCase() === country.toLowerCase());
       if (YES.test(values[0]!) !== ok) {
         problems.push(`"${field.label}": the profile says you are ${ok ? "" : "not "}authorized to work in ${country}, but the answer was "${values[0]}"`);
