@@ -159,6 +159,10 @@ describe("checkPlan", () => {
       expect(r.problems).toEqual([]);
       expect(r.fields.map((f) => f.values.length)).toEqual([1, 1, 1, 1]);
     }
+    // Jane: "the legal right to work here without employer sponsorship" is a Yes for Canada.
+    const jane = field("f4", "Work Eligibility in Canada. This role requires candidates to be currently living in Canada, with the legal right to work here without employer sponsorship. Jane is unable to support visa sponsorship.", yesNo);
+    const janeOk = checkPlan(plan([{ id: "f4", values: ["Yes"] }]), [jane], { ...job, locations: ["Remote (Canada)"] }, profile);
+    expect([janeOk.problems, janeOk.fields[0]!.values]).toEqual([[], ["Yes"]]);
     // A US-only job still gets the US answers: sponsorship needed, not authorized.
     const us = checkPlan(answers, [noCountry, located], { ...job, locations: ["Remote - USA"] }, profile);
     expect(us.problems).toEqual([expect.stringContaining("sponsorship in United States is needed"), expect.stringContaining("is required"), expect.stringContaining("not authorized to work in United States"), expect.stringContaining("is required")]);

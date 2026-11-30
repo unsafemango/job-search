@@ -119,7 +119,8 @@ export function isCoverField(f: FormField): boolean {
 
 const SPONSOR = /sponsor/i;
 /** "Are you authorized to work here without sponsorship?": Yes when you are, the opposite of "will you require sponsorship?". */
-const AUTHORIZED_WITHOUT_SPONSORSHIP = /authori[sz]ed[^.?]*without[^.?]*sponsor|without[^.?]*sponsor[^.?]*authori[sz]ed/i;
+const AUTHORIZED_WITHOUT_SPONSORSHIP =
+  /(authori[sz]ed|right to work|eligible|legally (able|permitted) to work)[^.?]*without[^.?]*sponsor|without[^.?]*sponsor[^.?]*(authori[sz]ed|eligible)/i;
 const AUTHORIZED = /(legally )?(authori[sz]ed|entitled|eligible|permitted)\b.*\bwork|right to work|work authori[sz]ation/i;
 const SIGNATURE = /signature|\be-?sign|sign (your|here)|type your (full )?(legal )?name to|by typing your name/i;
 /** "Why do you want to join us?": the candidate writes these himself, so the tool never answers them. */
